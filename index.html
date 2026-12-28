@@ -886,7 +886,7 @@ function sbClient(){
   return SB;
 }
 async function initStore(){
-  lsLoad();S.mode="cache";S.sync="wait";render();
+  lsLoad();passTake();S.mode="cache";S.sync="wait";render();
   if("serviceWorker" in navigator&&window.isSecureContext){try{navigator.serviceWorker.register("sw.js")}catch(e){}}
   if(!window.supabase){setSync("offline");window.addEventListener("online",()=>location.reload(),{once:true});return}
   if(!CFG.url||!CFG.key){setSync("login");showAuth("setup");return}
@@ -2111,7 +2111,11 @@ document.getElementById("importFile").addEventListener("change",async e=>{
   try{await importData(JSON.parse(await f.text()),"这个文件")}catch(err){toast(err&&err.message&&/事后诸葛亮/.test(err.message)?err.message:"读不了这个文件，不是事后诸葛亮的备份")}
 });
 
-/* ---------- password lock ---------- */
+/* ---------- password lock ----------
+   密语相册用同一组密码（它读 settings.lock，只读不改）。 */
+// 在两个 app 之间跳（同一个分页、15 秒内）不用再输一次
+function passTake(){try{const p=JSON.parse(sessionStorage.getItem("wh-pass"));sessionStorage.removeItem("wh-pass");const L=S.settings.lock;if(p&&L&&L.hash&&p.h===L.hash&&Math.abs(Date.now()-p.t)<15000)S.unlocked=true}catch(e){}}
+document.addEventListener("click",e=>{if(!e.target.closest('a[href*="/miyu/"]'))return;const L=S.settings.lock;if(L&&L.hash&&S.unlocked)try{sessionStorage.setItem("wh-pass",JSON.stringify({t:Date.now(),h:L.hash}))}catch(x){}},true);
 const b64=buf=>btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function pinHash(pin,salt){const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(pin),"PBKDF2",false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:unb64(salt),iterations:150000,hash:"SHA-256"},k,256);return b64(bits)}
@@ -2195,9 +2199,9 @@ async function bioUnlock(){
 let bioCan=null;bioAvailable().then(v=>{bioCan=v});
 function viewLockSettings(){
   const L=S.settings.lock;
-  if(!L||!L.hash)return `<div class="lockset"><p class="small muted tip" style="margin-top:0">设定一组 4–6 位数字密码，打开 app 前要先输入。手机、iPad 用同一组密码，每台设备可以再各自开 Face ID / 指纹。</p><button class="btn" data-act="lock-on">设定密码</button></div>`;
+  if(!L||!L.hash)return `<div class="lockset"><p class="small muted tip" style="margin-top:0">设定一组 4–6 位数字密码，打开 app 前要先输入。手机、iPad 用同一组密码，密语相册也会跟着上锁；每台设备可以再各自开 Face ID / 指纹。</p><button class="btn" data-act="lock-on">设定密码</button></div>`;
   const bio=!!bioId();const after=lockAfter();
-  return `<div class="lockset"><p style="margin-top:0">密码锁已开启${L.len?`，${L.len} 位数字`:""}。</p>
+  return `<div class="lockset"><p style="margin-top:0">密码锁已开启${L.len?`，${L.len} 位数字`:""}，密语相册共用这一组。</p>
   ${!L.len?`<p class="note">你现在用的是旧版密码。下次在锁屏用数字键盘输入后，会自动升级成新版。如果旧密码里有字母，请按“改密码”换成数字密码。</p>`:""}
   <p class="small muted tip">切到别的 app、回主画面、锁屏，或点到这个页面外面，都会马上上锁。所有设备都一样。</p>
   <p class="small muted">${bio?"这台设备已经可以用 Face ID / 指纹解锁。":bioCan?"这台设备支持 Face ID / 指纹，可以开启。":"这台设备或这个页面不支持 Face ID / 指纹，只能用密码。"}</p>
