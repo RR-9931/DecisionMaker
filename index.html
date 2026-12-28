@@ -261,6 +261,7 @@ details.manual summary{cursor:pointer;font-size:13px;color:var(--muted)}
 /* reviews */
 .review{padding:14px 0;border-top:1px solid var(--line)}
 .review h3{font-size:17px}
+body.veil *{visibility:hidden!important}
 .miyu:empty{display:none}
 .miyu a{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;margin:0 0 16px;color:var(--ink);text-decoration:none}
 .miyu img{width:92px;height:92px;object-fit:cover;border-radius:12px;flex:none}.miyu .noimg{width:60px;height:60px;display:grid;place-items:center;font-size:32px;flex:none}
@@ -1792,7 +1793,7 @@ async function handle(act,b){
   case "seal-rev":{const dr=S.drafts["seal-"+d.id];dr.reversible=dr.reversible===b.dataset.m?"":b.dataset.m;render();break}
   case "seal":seal(d);break;
   case "lock-on":showLock("set1");break;
-  case "lock-now":S.unlocked=false;location.hash="";render();break;
+  case "lock-now":passDrop();S.unlocked=false;location.hash="";render();break;
   case "lock-change":lkAfterVerify=()=>showLock("set1");showLock("verify");break;
   case "lock-off":lkAfterVerify=async()=>{if(!await ask("关掉密码锁？")){hideLock();return}S.settings.lock=null;persistSettings();hideLock();toast("密码锁关掉了")};showLock("verify");break;
   case "bio-on":bioRegister();break;
@@ -2113,9 +2114,11 @@ document.getElementById("importFile").addEventListener("change",async e=>{
 
 /* ---------- password lock ----------
    密语相册用同一组密码（它读 settings.lock，只读不改）。 */
-// 在两个 app 之间跳（同一个分页、15 秒内）不用再输一次
-function passTake(){try{const p=JSON.parse(sessionStorage.getItem("wh-pass"));sessionStorage.removeItem("wh-pass");const L=S.settings.lock;if(p&&L&&L.hash&&p.h===L.hash&&Math.abs(Date.now()-p.t)<15000)S.unlocked=true}catch(e){}}
-document.addEventListener("click",e=>{if(!e.target.closest('a[href*="/miyu/"]'))return;const L=S.settings.lock;if(L&&L.hash&&S.unlocked)try{sessionStorage.setItem("wh-pass",JSON.stringify({t:Date.now(),h:L.hash}))}catch(x){}},true);
+// 离开 3 分钟内回来不用再输。时间记在 wh-lock-t，密语相册也读同一个，所以在一边解开，3 分钟内去另一边也不用输。
+const LOCK_MS=180000;
+function passGive(){const L=S.settings.lock;if(L&&L.hash&&S.unlocked)try{localStorage.setItem("wh-lock-t",JSON.stringify({t:Date.now(),h:L.hash}))}catch(e){}}
+function passTake(){try{const p=JSON.parse(localStorage.getItem("wh-lock-t")),L=S.settings.lock,d=p?Date.now()-p.t:-1;if(p&&L&&L.hash&&p.h===L.hash&&d>=0&&d<LOCK_MS)S.unlocked=true}catch(e){}}
+function passDrop(){try{localStorage.removeItem("wh-lock-t")}catch(e){}}
 const b64=buf=>btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function pinHash(pin,salt){const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(pin),"PBKDF2",false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:unb64(salt),iterations:150000,hash:"SHA-256"},k,256);return b64(bits)}
@@ -2189,7 +2192,7 @@ async function bioRegister(){
   try{
     const cred=await navigator.credentials.create({publicKey:{challenge:crypto.getRandomValues(new Uint8Array(32)),rp:{name:"事后诸葛亮"},user:{id:crypto.getRandomValues(new Uint8Array(16)),name:"shzgl",displayName:"事后诸葛亮"},pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],authenticatorSelection:{authenticatorAttachment:"platform",userVerification:"required",residentKey:"discouraged"},timeout:60000}});
     localStorage.setItem(BIOK,b64(cred.rawId));bioBusy=false;toast("这台设备可以用 Face ID / 指纹解锁了");render();
-  }catch(e){bioBusy=false;toast(e&&e.name==="NotAllowedError"?"取消了，或这个页面不允许用 Face ID":"这台设备或这个页面不支持 Face ID / 指纹")}
+  }catch(e){bioBusy=false;toast(e&&e.name==="NotAllowedError"?"取消了，或手机还没设指纹 / 锁屏密码":"这个浏览器开不了指纹（"+(e&&e.name||e)+"）")}
 }
 async function bioUnlock(){
   const id=bioId();if(!id)return;
@@ -2200,26 +2203,24 @@ let bioCan=null;bioAvailable().then(v=>{bioCan=v});
 function viewLockSettings(){
   const L=S.settings.lock;
   if(!L||!L.hash)return `<div class="lockset"><p class="small muted tip" style="margin-top:0">设定一组 4–6 位数字密码，打开 app 前要先输入。手机、iPad 用同一组密码，密语相册也会跟着上锁；每台设备可以再各自开 Face ID / 指纹。</p><button class="btn" data-act="lock-on">设定密码</button></div>`;
-  const bio=!!bioId();const after=lockAfter();
+  const bio=!!bioId();
   return `<div class="lockset"><p style="margin-top:0">密码锁已开启${L.len?`，${L.len} 位数字`:""}，密语相册共用这一组。</p>
   ${!L.len?`<p class="note">你现在用的是旧版密码。下次在锁屏用数字键盘输入后，会自动升级成新版。如果旧密码里有字母，请按“改密码”换成数字密码。</p>`:""}
-  <p class="small muted tip">切到别的 app、回主画面、锁屏，或点到这个页面外面，都会马上上锁。所有设备都一样。</p>
-  <p class="small muted">${bio?"这台设备已经可以用 Face ID / 指纹解锁。":bioCan?"这台设备支持 Face ID / 指纹，可以开启。":"这台设备或这个页面不支持 Face ID / 指纹，只能用密码。"}</p>
-  <div class="actions">${!bio&&bioCan&&L.len?`<button class="btn small" data-act="bio-on">开启 Face ID / 指纹</button>`:""}${bio?`<button class="btn ghost small" data-act="bio-off">这台设备不用 Face ID</button>`:""}<button class="btn ghost small" data-act="lock-now">现在就上锁</button><button class="btn ghost small" data-act="lock-change">改密码</button><button class="btn danger small" data-act="lock-off">关掉密码锁</button></div></div>`;
+  <p class="small muted tip">切到别的 app、回主画面、锁屏，或点到这个页面外面，3 分钟内回来不用再输，超过就上锁。在这里解开，3 分钟内打开密语相册也不用输，反过来也一样。</p>
+  <p class="small muted">${bio?"这台设备已经可以用 Face ID / 指纹解锁。":bioCan?"这台设备支持 Face ID / 指纹，可以开启。":"手机说这个浏览器不一定支持指纹，可以按下面试试；不行的话用 Chrome 打开。"}</p>
+  <div class="actions">${!bio&&L.len?`<button class="btn small" data-act="bio-on">开启 Face ID / 指纹</button>`:""}${bio?`<button class="btn ghost small" data-act="bio-off">这台设备不用 Face ID</button>`:""}<button class="btn ghost small" data-act="lock-now">现在就上锁</button><button class="btn ghost small" data-act="lock-change">改密码</button><button class="btn danger small" data-act="lock-off">关掉密码锁</button></div></div>`;
 }
 let bioBusy=false;
-function lockAfter(){return 0}
 function lockNow(){S.unlocked=false;render()}
-let hiddenAt=0;
-document.addEventListener("visibilitychange",()=>{
-  const L=S.settings.lock;const on=!!(L&&L.hash);
-  if(document.hidden){hiddenAt=Date.now();if(on&&S.unlocked&&lockAfter()===0)lockNow();return}
-  if(!on||!hiddenAt||!S.unlocked)return;
-  if(Date.now()-hiddenAt>=lockAfter()*60000)lockNow();
-});
-window.addEventListener("pagehide",()=>{const L=S.settings.lock;if(L&&L.hash&&S.unlocked&&lockAfter()===0)lockNow()});
-window.addEventListener("blur",()=>{setTimeout(()=>{const L=S.settings.lock;if(L&&L.hash&&S.unlocked&&!bioBusy&&!document.hasFocus())lockNow()},800)});
-document.getElementById("lockBtn").addEventListener("click",()=>{S.unlocked=false;location.hash="";render()});
+let awayAt=0;
+const lockOn=()=>{const L=S.settings.lock;return !!(L&&L.hash)};
+// 离开时先盖住画面（多任务预览看不到内容），回来再看有没有超过 3 分钟
+function lockLeave(){if(!lockOn())return;document.body.classList.add("veil");if(S.unlocked&&!awayAt){awayAt=Date.now();passGive()}}
+function lockBack(){document.body.classList.remove("veil");const t=awayAt;awayAt=0;if(!lockOn())return;if(S.unlocked){if(t&&Date.now()-t>=LOCK_MS)lockNow()}else{passTake();if(S.unlocked){hideLock();render()}}}
+document.addEventListener("visibilitychange",()=>{document.hidden?lockLeave():lockBack()});
+window.addEventListener("pagehide",lockLeave);
+window.addEventListener("pageshow",e=>{if(e.persisted)lockBack()});
+document.getElementById("lockBtn").addEventListener("click",()=>{passDrop();S.unlocked=false;location.hash="";render()});
 
 /* ---------- in-app confirm ---------- */
 function ask(msg){return new Promise(res=>{const el=document.getElementById("ask");document.getElementById("askMsg").textContent=msg;el.hidden=false;el.classList.remove("show");void el.offsetWidth;el.classList.add("show");
