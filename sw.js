@@ -1,7 +1,7 @@
 /* 事后诸葛亮 service worker: lets the app open with no network.
    The page is fetched fresh when online; libraries and fonts are kept once downloaded.
    Only caches named shzgl-* are touched, so 书斋 on the same site keeps its own. */
-const VERSION = 'shzgl-v2';
+const VERSION = 'shzgl-v3';
 const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const LIBS = ['https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.5/dist/umd/supabase.js'];
 self.addEventListener('install', e => {
@@ -46,4 +46,18 @@ self.addEventListener('fetch', e => {
       return hit || (await net) || Response.error();
     })());
   }
+});
+
+// push notifications from Supabase (decision-push)
+self.addEventListener('push', e => {
+  let d = {}; try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data && e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || '事后诸葛亮', { body: d.body || '', tag: d.tag || undefined, icon: 'icon-192.png', badge: 'icon-192.png', data: { url: d.url || './' } }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = new URL((e.notification.data && e.notification.data.url) || './', self.registration.scope).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
+    for (const c of cs) if (c.url.startsWith(self.registration.scope)) { if ('navigate' in c) c.navigate(url); return c.focus(); }
+    return self.clients.openWindow(url);
+  }));
 });

@@ -1654,6 +1654,7 @@ function viewBackup(){
   <section class="step"><div class="step-h"><h2>备份文件</h2></div>
   <p class="small muted tip" style="margin-top:0">存一份到这台设备，或者把旧版（Claude 里那个）的备份文件导入进来。</p>
   <div class="actions"><button class="btn ghost" data-act="bk-download">下载备份文件</button><button class="btn ghost" data-act="bk-import">导入备份文件</button></div></section>
+  ${viewPush()}
   <section class="step"><div class="step-h"><h2>密码锁</h2></div>${viewLockSettings()}</section>
   <section class="step"><div class="step-h"><h2>新决定的默认打分维度</h2></div>${dimChips(S.settings.dims,"set-dim")}</section>`;
   return h;
@@ -1848,6 +1849,11 @@ async function handle(act,b){
   case "gas-off":if(!await ask("关掉 Google Drive 自动备份？之后要用得重新设定。"))return;S.settings.gas=null;persistSettings();render();break;
   case "sync-now":repull();toast("同步中…");break;
   case "signout":signOut();break;
+  case "push-on":{S.pushMsg="设定中…";render();try{await pushOn(t=>{S.pushMsg=t;render()});await pushCheck();S.pushMsg="通知开好了，看看有没有收到测试通知";}catch(er){await pushCheck();S.pushMsg=pushErr(er)+"（"+String(er&&er.message||er).slice(0,90)+"）"}render();break}
+  case "push-test":{S.pushMsg="发送中…";render();try{const n=await pushTest();S.pushMsg=n?"发出去了，几秒内会收到":"这台设备的订阅不见了，按「关掉」再重新开启"}catch(er){S.pushMsg=pushErr(er)}render();break}
+  case "push-off":if(!await ask("关掉这台设备的通知？"))return;await pushOff();await pushCheck();S.pushMsg="";render();toast("已关掉");break;
+  case "push-sql":toast(await copyText(PUSH_SQL.replace("__FNURL__",fnUrl()))?"SQL 复制好了":"复制失败");break;
+  case "push-fn":toast(await copyText(PUSH_FN)?"程序复制好了":"复制失败");break;
   case "cfg-reset":if(!await ask("清掉这台设备的 Supabase 设定，重新填网址和 key？"))return;try{localStorage.removeItem("shzgl.cfg")}catch(e){}if(window.DM_CONFIG&&window.DM_CONFIG.key){toast("设定写在 config.js 里，要改那个文件");return}location.reload();break;
   case "set-dim":toggleIn(S.settings.dims,b.dataset.k);if(!S.settings.dims.length)S.settings.dims.push(b.dataset.k);persistSettings();render();break;
   }
@@ -2263,6 +2269,73 @@ function applyTips(){
     b.addEventListener("click",e=>{e.preventDefault();e.stopPropagation();S.open[key]=!S.open[key];p.hidden=!S.open[key];p.classList.toggle("show",!!S.open[key]);b.setAttribute("aria-expanded",String(!!S.open[key]))});
     if(anchor&&!anchor.querySelector(":scope > .ib"))anchor.appendChild(b);else{b.classList.add("solo");p.before(b)}
   });
+}
+
+/* ---------- push notifications (Supabase Edge Function "decision-push") ---------- */
+const PUSH_FN="// 事后诸葛亮 · 推送通知（Supabase Edge Function：decision-push）\n// 每小时由 pg_cron 叫一次：复盘到期、条件式决定的检查日、决定日期，早上 9 点到晚上 9 点之间提醒。\n// 推送钥匙跟钱簿共用（moneybook_push_keys），同一个 Supabase 项目。\nimport webpush from \"npm:web-push@3.6.7\";\nimport { createClient } from \"npm:@supabase/supabase-js@2.50.5\";\n\nconst sb = createClient(Deno.env.get(\"SUPABASE_URL\")!, Deno.env.get(\"SUPABASE_SERVICE_ROLE_KEY\")!, { auth: { persistSession: false } });\nconst cors = { \"Access-Control-Allow-Origin\": \"*\", \"Access-Control-Allow-Headers\": \"authorization, apikey, content-type, x-cron-secret\", \"Access-Control-Allow-Methods\": \"GET, POST, OPTIONS\" };\nconst out = (o: unknown, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { ...cors, \"Content-Type\": \"application/json\" } });\n\nasync function keys() {\n  const { data, error } = await sb.from(\"moneybook_push_keys\").select(\"*\").eq(\"id\", 1).maybeSingle();\n  if (error) throw new Error(error.message);\n  if (!data) throw new Error(\"还没跑 decision_push.sql\");\n  let row = data;\n  if (!row.public_key) {\n    const k = webpush.generateVAPIDKeys();\n    await sb.from(\"moneybook_push_keys\").update({ public_key: k.publicKey, private_key: k.privateKey }).eq(\"id\", 1);\n    row = { ...row, public_key: k.publicKey, private_key: k.privateKey };\n  }\n  webpush.setVapidDetails(\"mailto:decisionmaker@users.noreply.github.com\", row.public_key, row.private_key);\n  return row;\n}\n\nasync function sendTo(uid: string, msg: Record<string, unknown>) {\n  const { data: subs } = await sb.from(\"decision_push\").select(\"*\").eq(\"user_id\", uid);\n  let n = 0;\n  for (const s of subs || []) {\n    try {\n      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(msg), { TTL: 43200 });\n      n++;\n    } catch (e: any) {\n      if (e?.statusCode === 404 || e?.statusCode === 410) await sb.from(\"decision_push\").delete().eq(\"endpoint\", s.endpoint);\n    }\n  }\n  return n;\n}\n\nasync function userOf(req: Request) {\n  const t = (req.headers.get(\"authorization\") || \"\").replace(/^Bearer\\s+/i, \"\");\n  if (!t) return null;\n  const { data, error } = await sb.auth.getUser(t);\n  return error || !data?.user ? null : data.user.id;\n}\n\n// ---------- dates, in the user's own time zone ----------\nconst pad = (n: number) => String(n).padStart(2, \"0\");\nconst dayOf = (ms: number, tz: number) => { const d = new Date(ms + tz * 60000); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; };\nconst dayNum = (s: string) => Math.floor(Date.parse(s.slice(0, 10) + \"T00:00:00Z\") / 864e5);\n\ntype Note = { key: string; title: string; body: string; url: string };\n\nfunction notesFor(d: any, today: string, tz: number): Note[] {\n  const out: Note[] = [];\n  const url = `./#d-${d.id}`;\n  const t = String(d.title || \"一个决定\");\n  if (d.status === \"decided\") {\n    for (const r of d.reviews || []) {\n      if (r.done || !r.due) continue;\n      const late = dayNum(today) - dayNum(dayOf(Date.parse(r.due), tz));\n      if (late < 0) continue;\n      const n = Math.floor(late / 3);\n      if (n > 3) continue; // 到期当天、第 3、6、9 天各叫一次\n      out.push({ key: `rv:${d.id}:${r.key}:${n}`, title: \"该复盘了\", body: `「${t}」${r.label || \"\"}的复盘到了${late ? `，已经拖了 ${late} 天` : \"\"}。当时的你怎么想的？`, url });\n    }\n  } else if (d.status === \"ruled\" && d.final && d.final.rule) {\n    const rule = d.final.rule, checks = d.checks || {};\n    let trig: string | null = null;\n    for (const o of d.options || []) {\n      const c = rule.conds && rule.conds[o.id];\n      if (!c || !c.items || !c.items.length) continue;\n      const done = c.items.filter((it: any) => checks[it.id]).length;\n      if (c.rule === \"any\" ? done > 0 : done === c.items.length) { trig = o.name; break; }\n    }\n    if (trig) out.push({ key: `trig:${d.id}:${trig}`, title: \"时机到了\", body: `「${t}」的条件达到了：选「${trig}」。进去确认最终决定。`, url });\n    else if (rule.checkBy) {\n      const diff = dayNum(today) - dayNum(rule.checkBy);\n      if (diff === -1) out.push({ key: `chk:${d.id}:-1`, title: \"明天要检查条件\", body: `「${t}」明天就是检查日期了，条件达到了没？`, url });\n      else if (diff >= 0 && Math.floor(diff / 3) <= 3) out.push({ key: `chk:${d.id}:${Math.floor(diff / 3)}`, title: \"到检查日期了\", body: `「${t}」${diff ? `已经过了检查日期 ${diff} 天` : \"今天是检查日期\"}。条件没达到就照规则走默认选项。`, url });\n    }\n  } else if (d.decideBy) {\n    const diff = dayNum(today) - dayNum(d.decideBy);\n    if (diff === -1) out.push({ key: `dby:${d.id}:-1`, title: \"明天要决定\", body: `「${t}」明天就要决定了。想法存好了吗？`, url });\n    else if (diff >= 0 && Math.floor(diff / 3) <= 2) out.push({ key: `dby:${d.id}:${Math.floor(diff / 3)}`, title: diff ? \"过了决定日期\" : \"今天要决定\", body: `「${t}」${diff ? `已经过了决定日期 ${diff} 天，还在拖？` : \"今天就是决定日期。\"}`, url });\n  }\n  return out;\n}\n\nasync function runCron() {\n  const { data: subs, error } = await sb.from(\"decision_push\").select(\"user_id,tz\");\n  if (error) throw new Error(error.message);\n  const tzOf = new Map<string, number>();\n  for (const s of subs || []) tzOf.set(s.user_id, typeof s.tz === \"number\" ? s.tz : 480);\n  let sent = 0;\n  for (const [uid, tz] of tzOf) {\n    const hour = new Date(Date.now() + tz * 60000).getUTCHours();\n    if (hour < 9 || hour > 21) continue;\n    const today = dayOf(Date.now(), tz);\n    const { data: rows, error: e2 } = await sb.from(\"decisions\").select(\"id,data\").eq(\"user_id\", uid);\n    if (e2) throw new Error(e2.message);\n    for (const row of rows || []) {\n      if (row.id === \"_settings\" || !row.data) continue;\n      for (const n of notesFor({ ...row.data, id: row.id }, today, tz)) {\n        const { error: e3 } = await sb.from(\"decision_push_log\").insert({ user_id: uid, key: n.key });\n        if (e3) { if (e3.code === \"23505\") continue; throw new Error(e3.message); }\n        sent += await sendTo(uid, { title: n.title, body: n.body, tag: n.key.split(\":\").slice(0, 2).join(\":\"), url: n.url });\n      }\n    }\n  }\n  return sent;\n}\n\nDeno.serve(async (req) => {\n  if (req.method === \"OPTIONS\") return out({ ok: true });\n  try {\n    const url = new URL(req.url);\n    let body: any = {};\n    if (req.method === \"POST\") { try { body = await req.json(); } catch (_) { body = {}; } }\n    const action = url.searchParams.get(\"action\") || body.action;\n    const k = await keys();\n    if (action === \"key\") return out({ ok: true, key: k.public_key });\n    if (action === \"test\") {\n      const uid = await userOf(req);\n      if (!uid) return out({ ok: false, error: \"auth\" }, 401);\n      const n = await sendTo(uid, { title: \"事后诸葛亮\", body: \"通知开好了。复盘到期、检查日、决定日那天早上会叫你。\", tag: \"test\", url: \"./\" });\n      return out({ ok: true, sent: n });\n    }\n    if (action === \"cron\") {\n      if (req.headers.get(\"x-cron-secret\") !== k.cron_secret) return out({ ok: false, error: \"secret\" }, 401);\n      return out({ ok: true, sent: await runCron() });\n    }\n    return out({ ok: false, error: \"action\" }, 400);\n  } catch (e: any) {\n    return out({ ok: false, error: String(e?.message || e) }, 500);\n  }\n});\n";
+const PUSH_SQL="-- 事后诸葛亮 · 推送通知：在事后诸葛亮那个 Supabase 项目的 SQL Editor 整段贴上，按 Run。\n-- 推送钥匙跟钱簿共用，已经有的话不会动到。\n\n-- 0. 推送钥匙（跟钱簿共用，只有服务器看得到）\ncreate table if not exists public.moneybook_push_keys (\n  id int primary key default 1,\n  public_key text,\n  private_key text,\n  cron_secret text not null default (gen_random_uuid()::text || gen_random_uuid()::text)\n);\nalter table public.moneybook_push_keys enable row level security;\ninsert into public.moneybook_push_keys (id) values (1) on conflict (id) do nothing;\ngrant select, insert, update, delete on public.moneybook_push_keys to service_role;\n\n-- 1. 每部设备的通知订阅\ncreate table if not exists public.decision_push (\n  endpoint text primary key,\n  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,\n  p256dh text not null,\n  auth text not null,\n  tz int not null default 480,\n  created_at timestamptz not null default now()\n);\nalter table public.decision_push enable row level security;\ngrant select, insert, update, delete on public.decision_push to authenticated;\ngrant select, insert, update, delete on public.decision_push to service_role;\ndrop policy if exists \"dpush: read own\" on public.decision_push;\ndrop policy if exists \"dpush: add own\" on public.decision_push;\ndrop policy if exists \"dpush: change own\" on public.decision_push;\ndrop policy if exists \"dpush: delete own\" on public.decision_push;\ncreate policy \"dpush: read own\"   on public.decision_push for select to authenticated using (user_id = auth.uid());\ncreate policy \"dpush: add own\"    on public.decision_push for insert to authenticated with check (user_id = auth.uid());\ncreate policy \"dpush: change own\" on public.decision_push for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());\ncreate policy \"dpush: delete own\" on public.decision_push for delete to authenticated using (user_id = auth.uid());\n\n-- 2. 发过的通知（同一件事不会重复叫）\ncreate table if not exists public.decision_push_log (\n  user_id uuid not null references auth.users(id) on delete cascade,\n  key text not null,\n  sent_at timestamptz not null default now(),\n  primary key (user_id, key)\n);\nalter table public.decision_push_log enable row level security;\ngrant select, insert, update, delete on public.decision_push_log to service_role;\n\n-- 3. 推送程序要读你的决定，才知道什么时候该叫\ngrant select on public.decisions to service_role;\n\n-- 4. 每小时叫一次推送程序\ncreate extension if not exists pg_cron;\ncreate extension if not exists pg_net with schema extensions;\ndo $$ begin perform cron.unschedule('decision-push'); exception when others then null; end $$;\nselect cron.schedule('decision-push', '5 * * * *', $job$\n  select net.http_post(\n    url := '__FNURL__',\n    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', (select cron_secret from public.moneybook_push_keys where id = 1)),\n    body := '{\"action\":\"cron\"}'::jsonb\n  );\n$job$);\n";
+const fnUrl=()=>CFG.url+"/functions/v1/decision-push";
+function b64u(x){const p="=".repeat((4-x.length%4)%4),b=atob((x+p).replace(/-/g,"+").replace(/_/g,"/"));return Uint8Array.from(b,c=>c.charCodeAt(0))}
+async function pushCheck(){
+  try{
+    if(!("serviceWorker" in navigator)||!("PushManager" in window)||!("Notification" in window)){S.push="nosupport";return}
+    if(Notification.permission==="denied"){S.push="denied";return}
+    const reg=await navigator.serviceWorker.getRegistration();const sub=reg&&await reg.pushManager.getSubscription();
+    S.push=sub?"on":"off";
+  }catch(e){S.push="off"}
+}
+function pushErr(e){e=String(e&&e.message||e);
+  return /STUCK:perm/.test(e)?"卡在第 1 步：没有跳出允许通知的视窗。去浏览器设定 → 网站设定 → 通知，把 rr-9931.github.io 改成允许，再按一次。"
+  :/STUCK:key/.test(e)?"卡在第 2 步：Supabase 的推送程序没有回应。检查 Edge Function 是不是叫 decision-push、有没有 Deploy。"
+  :/STUCK:sw/.test(e)?"卡在第 3 步：背景程序没启动。把 app 完全关掉再打开，再按一次。"
+  :/STUCK:sub/.test(e)?"卡在第 4 步：手机的推送服务没有回应。Samsung Internet 有时会卡在这里，改用 Chrome 打开再试。"
+  :/STUCK:save/.test(e)?"卡在第 5 步：存不进 Supabase。把 app 关掉再开，再按一次。"
+  :/STUCK:test/.test(e)?"卡在第 6 步：订阅好了，但测试通知发不出去。按「发测试通知」再试。"
+  :/AbortError|push service error|Registration failed/i.test(e)?"手机的推送服务拒绝了：试试用 Chrome 打开，Chrome 的通知也要允许。"
+  :/fn:401|Missing authorization|Invalid JWT|jwt/i.test(e)?"Supabase 挡住了：Edge Function 的「Verify JWT」还没关（第 3 步）。"
+  :/fn:404|Requested function was not found|NOT_FOUND/i.test(e)?"找不到推送程序：Edge Function 要叫 decision-push（第 2 步）。"
+  :/还没跑 decision_push|decision_push|does not exist|schema cache/i.test(e)?"还没跑推送的 SQL（第 1 步）。"
+  :/permission denied/i.test(e)?"表没有开放权限：SQL 要整段重跑一次（第 1 步）。"
+  :/没有允许|denied/i.test(e)?"你按了不允许。去浏览器设定 → 网站设定 → 通知，把 rr-9931.github.io 改成允许。"
+  :/Failed to fetch|NetworkError/i.test(e)?"连不到推送程序：检查网络，或第 2 步还没 Deploy。":"出错了："+e}
+async function pushTest(){
+  const se=SB&&(await SB.auth.getSession()).data.session;if(!se)throw "还没登入";
+  const r=await fetch(fnUrl(),{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+se.access_token},body:JSON.stringify({action:"test"})});
+  const j=await r.json().catch(()=>({ok:false,error:r.status}));
+  if(!j.ok)throw "fn:"+(r.status===401&&j.error!=="auth"?401:(j.error||r.status));
+  return j.sent;
+}
+const stepT=(p,ms,name)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej("STUCK:"+name),ms))]);
+async function pushOn(step){
+  if(!("serviceWorker" in navigator)||!("PushManager" in window))throw "这个浏览器不支持推送。iPad 要先加到主画面，从主画面打开";
+  if(S.mode!=="db"||!S.uid)throw "要先登入同步";
+  step("1/6 问要不要允许通知…");const perm=await stepT(Notification.requestPermission(),60000,"perm");if(perm!=="granted")throw "没有允许通知";
+  step("2/6 跟 Supabase 拿推送钥匙…");const r=await stepT(fetch(fnUrl()+"?action=key"),20000,"key");const j=await r.json().catch(()=>({ok:false,error:r.status}));if(!j.ok)throw "fn:"+(j.error||r.status);
+  step("3/6 准备背景程序…");let reg=await navigator.serviceWorker.getRegistration();if(!reg)reg=await stepT(navigator.serviceWorker.register("sw.js"),15000,"sw");reg=await stepT(navigator.serviceWorker.ready,15000,"sw");
+  let sub=await reg.pushManager.getSubscription();
+  if(sub){try{const cur=new Uint8Array(sub.options.applicationServerKey||[]),want=b64u(j.key);if(cur.length&&cur.join()!==want.join()){await sub.unsubscribe();sub=null}}catch(e){}}
+  step("4/6 跟设备订阅通知…");if(!sub)sub=await stepT(reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64u(j.key)}),25000,"sub");
+  step("5/6 存进 Supabase…");const k=sub.toJSON();const res=await stepT(SB.from("decision_push").upsert({endpoint:k.endpoint,user_id:S.uid,p256dh:k.keys.p256dh,auth:k.keys.auth,tz:-new Date().getTimezoneOffset()}),20000,"save");if(res.error)throw res.error.message;
+  step("6/6 发测试通知…");await stepT(pushTest(),20000,"test");
+}
+async function pushOff(){try{const reg=await navigator.serviceWorker.getRegistration(),sub=reg&&await reg.pushManager.getSubscription();if(sub){await SB.from("decision_push").delete().eq("endpoint",sub.endpoint);await sub.unsubscribe()}}catch(e){}}
+function viewPush(){
+  if(S.push===undefined){S.push="?";pushCheck().then(()=>{if(route().v==="backup")render()})}
+  const on=S.push==="on";
+  let h=`<section class="step"><div class="step-h"><h2>通知<\/h2><\/div>
+  <p class="small muted tip" style="margin-top:0">复盘到期、条件式决定的检查日、决定日期，那天早上 9 点左右会推送通知给你；拖着不做，过 3 天会再叫一次。手机和 iPad 要各自开一次。<\/p>
+  <p style="margin-top:0"><i class="syncdot ${on?"ok":S.push==="denied"?"err":"wait"}"><\/i>${on?"这台设备的通知开着":S.push==="denied"?"通知被挡住了":S.push==="nosupport"?"这个浏览器不支持通知":S.push==="?"?"检查中…":"这台设备还没开通知"}<\/p>`;
+  if(S.mode!=="db")h+=`<p class="small muted">通知是从 Supabase 发出来的，要先登入同步。<\/p>`;
+  else h+=`<div class="actions">${on?`<button class="btn small" data-act="push-test">发测试通知<\/button><button class="btn ghost small" data-act="push-off">关掉这台的通知<\/button>`:`<button class="btn vermilion" data-act="push-on">开启通知<\/button>`}<\/div>`;
+  if(S.pushMsg)h+=`<p class="small" style="color:var(--ink-soft);margin:8px 0 0">${esc(S.pushMsg)}<\/p>`;
+  h+=`<details class="gasset" ${on?"":"open"}><summary>第一次要先在 Supabase 设定（只做一次）<\/summary>
+  <ol class="gasol">
+    <li>按 <button type="button" class="btn small" data-act="push-sql">复制 SQL<\/button> → 事后诸葛亮那个 Supabase 项目 → <b>SQL Editor<\/b> → 贴上 → <b>Run<\/b><\/li>
+    <li>左边 <b>Edge Functions<\/b> → <b>Deploy a new function<\/b> → <b>Via Editor<\/b>。名字填 <code>decision-push<\/code>，把编辑器里的字全删掉，按 <button type="button" class="btn small" data-act="push-fn">复制程序<\/button> 贴上 → <b>Deploy<\/b><\/li>
+    <li>进这个 function 的 <b>Details<\/b>，把 <b>Verify JWT<\/b> 关掉 → Save<\/li>
+    <li>回来按 <b>开启通知<\/b>，允许通知，会马上收到一个测试通知。<\/li>
+  <\/ol><\/details><\/section>`;
+  return h;
 }
 
 /* ---------- boot ---------- */
