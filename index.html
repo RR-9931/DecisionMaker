@@ -75,6 +75,7 @@ h1,h2,h3{font-family:var(--serif);font-weight:700;line-height:1.3;margin:0}
 
 .btn{display:inline-block;border:1px solid var(--ink);background:var(--ink);color:var(--paper);padding:10px 20px;border-radius:999px;font-weight:600;text-decoration:none;line-height:1.4;transition:transform .12s ease,opacity .12s}
 .btn:active{transform:scale(.97)}
+.nextbox{margin-top:16px;background:var(--card);border:1px solid var(--line);border-radius:22px;padding:4px 16px 16px}
 .btn.ghost{background:var(--card);color:var(--ink);border-color:var(--line)}
 .btn.small{padding:6px 14px;font-size:14px}
 .btn.danger{background:transparent;color:var(--con);border-color:color-mix(in srgb,var(--con) 50%,transparent)}
@@ -1550,8 +1551,16 @@ function viewSealed(d){
   <dt>信心程度</dt><dd>${sn.confidence!=null?sn.confidence+"%":"—"}</dd>
   <dt>能不能回头</dt><dd>${esc(sn.reversible)||"—"}</dd>
   <dt>给未来自己的一句话</dt><dd>${esc(sn.letter)||"—"}</dd>
-  </dl></div>${cond?condPanel(d):""}${(d.finalDrafts||[]).length?`<div style="margin-top:16px"><button class="link small" data-act="toggle" data-key="fvh-${d.id}">${S.open["fvh-"+d.id]?"收起":"看"}封存前的想法变化（${d.finalDrafts.length} 版）</button>${S.open["fvh-"+d.id]?`<div style="margin-top:10px">${versionList(d,true)}</div>`:""}</div>`:""}`;
+  </dl></div>${cond?condPanel(d):""}${nextBox(d,opt)}${(d.finalDrafts||[]).length?`<div style="margin-top:16px"><button class="link small" data-act="toggle" data-key="fvh-${d.id}">${S.open["fvh-"+d.id]?"收起":"看"}封存前的想法变化（${d.finalDrafts.length} 版）</button>${S.open["fvh-"+d.id]?`<div style="margin-top:10px">${versionList(d,true)}</div>`:""}</div>`:""}`;
 }
+
+/* 下一步 → 别拖了：用 # 带过去（不会送到任何服务器），在那边选日期再存 */
+function nextBox(d,opt){return `<div class="nextbox"><label class="f" for="nx-${d.id}">✅ 下一步做什么？</label>
+  <input type="text" id="nx-${d.id}" maxlength="120" autocomplete="off" placeholder="例如：打电话问价钱">
+  <div class="actions"><button class="btn small" data-next="${d.id}" data-opt="${esc(opt?opt.name:"")}">放进别拖了 ›</button></div></div>`}
+document.addEventListener("click",e=>{const b=e.target.closest("[data-next]");if(!b)return;const d=S.decisions.get(b.dataset.next),i=document.getElementById("nx-"+b.dataset.next),t=i.value.trim();if(!d)return;if(!t){i.focus();return}
+  i.value="";location.href="../todo/#new="+encodeURIComponent(JSON.stringify({t,n:`来自决定「${d.title}」${b.dataset.opt?"，选了："+b.dataset.opt:""}`}))});
+document.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing&&/^nx-/.test(e.target.id||"")){e.preventDefault();e.target.closest(".nextbox").querySelector("[data-next]").click()}});
 
 /* ---------- 密语相册：封存那天的照片和心情（同一个网址，直接读它存在这台设备的 IndexedDB，只读） ---------- */
 function miyuDay(iso){const d=new Date(iso);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`}
