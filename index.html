@@ -261,6 +261,10 @@ details.manual summary{cursor:pointer;font-size:13px;color:var(--muted)}
 /* reviews */
 .review{padding:14px 0;border-top:1px solid var(--line)}
 .review h3{font-size:17px}
+.miyu:empty{display:none}
+.miyu a{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;margin:0 0 16px;color:var(--ink);text-decoration:none}
+.miyu img{width:92px;height:92px;object-fit:cover;border-radius:12px;flex:none}.miyu .noimg{width:60px;height:60px;display:grid;place-items:center;font-size:32px;flex:none}
+.miyu small{color:var(--ink-soft);font-size:13px}.miyu b{display:block;font-size:15px;line-height:1.5;overflow-wrap:anywhere}
 .rv-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px 16px 14px;margin:10px 0 0}
 .rv-card dt{font-size:13px;color:var(--muted);margin-top:10px}
 .rv-card dd{margin:2px 0 0;white-space:pre-wrap}
@@ -1122,7 +1126,7 @@ function render(){
   else html=viewHome();
   app.innerHTML=html;
   app.querySelectorAll("textarea").forEach(autosize);
-  applyTips();
+  applyTips();fillMiyu();
   if(S.freshSeal)S.freshSeal=null;
   S.freshTrig=null;
   if(S.viewKey!==S.lastView){const first=!S.lastView;S.lastView=S.viewKey;app.classList.remove("enter");void app.offsetWidth;app.classList.add("enter");clearTimeout(S.enterT);S.enterT=setTimeout(()=>app.classList.remove("enter"),1100);if(!first)window.scrollTo({top:0})}
@@ -1534,7 +1538,7 @@ function viewSealed(d){
   const f=d.final,sn=d.snapshot||{};
   const opt=d.options.find(o=>o.id===f.optionId);
   const cond=f.mode==="cond";
-  return `<div class="pouch"><div class="seal ${S.freshSeal===d.id?"fresh":""}" aria-hidden="true">封</div>
+  return miyuSlot(d)+`<div class="pouch"><div class="seal ${S.freshSeal===d.id?"fresh":""}" aria-hidden="true">封</div>
   ${cond?`<div class="label">锦囊妙计，封存于 ${fmtShort(f.decidedAt)}</div><div class="chosen">如果……就……</div><div class="rules">${ruleLines(d)}</div>
   <dl><dt>为什么这样定规则</dt><dd>${esc(f.reason)||"—"}</dd>`:`<div class="label">选了</div><div class="chosen">${esc(opt?opt.name:"?")}</div>
   <dl>
@@ -1548,6 +1552,26 @@ function viewSealed(d){
   </dl></div>${cond?condPanel(d):""}${(d.finalDrafts||[]).length?`<div style="margin-top:16px"><button class="link small" data-act="toggle" data-key="fvh-${d.id}">${S.open["fvh-"+d.id]?"收起":"看"}封存前的想法变化（${d.finalDrafts.length} 版）</button>${S.open["fvh-"+d.id]?`<div style="margin-top:10px">${versionList(d,true)}</div>`:""}</div>`:""}`;
 }
 
+/* ---------- 密语相册：封存那天的照片和心情（同一个网址，直接读它存在这台设备的 IndexedDB，只读） ---------- */
+function miyuDay(iso){const d=new Date(iso);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`}
+function miyuSlot(d){return d.final&&d.final.decidedAt?`<div class="miyu" data-miyu="${miyuDay(d.final.decidedAt)}"></div>`:""}
+const miyuC=new Map();
+function miyuGet(day){return new Promise(res=>{let q;try{q=indexedDB.open("miyu")}catch(e){return res(null)}
+  q.onupgradeneeded=()=>q.transaction.abort(); // 没装过相册：别帮它建一个空的，会害它打不开
+  q.onerror=e=>{e.preventDefault();res(null)};
+  q.onsuccess=()=>{const b=q.result;try{const g=b.transaction("days").objectStore("days").get(day);g.onsuccess=()=>{b.close();res(g.result||null)};g.onerror=()=>{b.close();res(null)}}catch(e){b.close();res(null)}}})}
+async function fillMiyu(){
+  const el=app.querySelector("[data-miyu]");if(!el)return;const day=el.dataset.miyu;
+  const draw=h=>{if(el.isConnected)el.innerHTML=h};
+  if(miyuC.has(day)){draw(miyuC.get(day).h);return}
+  const r=await miyuGet(day);let h="",u=null;
+  if(r&&(r.img||r.text||r.mood)){if(r.thumb)u=URL.createObjectURL(r.thumb);const [,m,dd]=day.split("-");
+    h=`<a href="../miyu/#${day}">${u?`<img src="${u}" alt="那天的照片">`:`<span class="noimg">${esc(r.mood||"💬")}</span>`}<span><small>📷 封存那天的你（${+m}月${+dd}日）</small><b>${esc(r.mood||"")} ${esc(r.text||"")}</b></span></a>`}
+  if(miyuC.has(day)&&u){URL.revokeObjectURL(u);h=miyuC.get(day).h}else miyuC.set(day,{h,u});
+  draw(h);
+}
+document.addEventListener("visibilitychange",()=>{if(document.hidden)return;miyuC.forEach(x=>x.u&&URL.revokeObjectURL(x.u));miyuC.clear();if(!isLocked())fillMiyu()});
+
 function quadLabel(q,o){
   if(q>=4&&o>=4)return"好决定，好结果。当时的你没那么蠢。";
   if(q>=4&&o<=2)return"好决定，结果烂：这是运气差，不是你蠢。";
@@ -1557,7 +1581,7 @@ function quadLabel(q,o){
 }
 function viewReviews(d){
   const now=nowISO();
-  let h=`<p class="muted small tip" style="margin-top:0">复盘时分开看两件事：以当时知道的信息，这个决定合不合理；结果本身好不好。后来才知道的事，写在“后来才发现的”里。</p>`;
+  let h=miyuSlot(d)+`<p class="muted small tip" style="margin-top:0">复盘时分开看两件事：以当时知道的信息，这个决定合不合理；结果本身好不好。后来才知道的事，写在“后来才发现的”里。</p>`;
   const sorted=(d.reviews||[]).slice().sort((a,b)=>a.due.localeCompare(b.due));
   for(const r of sorted){
     h+=`<div class="review"><h3>${esc(r.label)} <span class="stamp-date">${r.done?"复盘于 "+fmt(r.done.at):"预定 "+fmtDay(r.due)}</span></h3>`;
