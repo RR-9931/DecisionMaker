@@ -1556,12 +1556,15 @@ function viewSealed(d){
   </dl></div>${cond?condPanel(d):""}${nextBox(d,opt)}${(d.finalDrafts||[]).length?`<div style="margin-top:16px"><button class="link small" data-act="toggle" data-key="fvh-${d.id}">${S.open["fvh-"+d.id]?"收起":"看"}封存前的想法变化（${d.finalDrafts.length} 版）</button>${S.open["fvh-"+d.id]?`<div style="margin-top:10px">${versionList(d,true)}</div>`:""}</div>`:""}`;
 }
 
-/* 下一步 → 别拖了：用 # 带过去（不会送到任何服务器），在那边选日期再存 */
+/* 下一步 → Google 日历：打开已经填好的「新增活动」，先放明天全天，在那边改日期再存 */
 function nextBox(d,opt){return `<div class="nextbox"><label class="f" for="nx-${d.id}">✅ 下一步做什么？</label>
   <input type="text" id="nx-${d.id}" maxlength="120" autocomplete="off" placeholder="例如：打电话问价钱">
-  <div class="actions"><button class="btn small" data-next="${d.id}" data-opt="${esc(opt?opt.name:"")}">放进别拖了 ›</button></div></div>`}
+  <div class="actions"><button class="btn small" data-next="${d.id}" data-opt="${esc(opt?opt.name:"")}">加进 Google 日历 ›</button></div></div>`}
 document.addEventListener("click",e=>{const b=e.target.closest("[data-next]");if(!b)return;const d=S.decisions.get(b.dataset.next),i=document.getElementById("nx-"+b.dataset.next),t=i.value.trim();if(!d)return;if(!t){i.focus();return}
-  i.value="";location.href="../todo/#new="+encodeURIComponent(JSON.stringify({t,n:`来自决定「${d.title}」${b.dataset.opt?"，选了："+b.dataset.opt:""}`}))});
+  const ds=n=>{const x=new Date();x.setDate(x.getDate()+n);return `${x.getFullYear()}${String(x.getMonth()+1).padStart(2,"0")}${String(x.getDate()).padStart(2,"0")}`};
+  const a=document.createElement("a");a.target="_blank";a.rel="noopener";
+  a.href="https://calendar.google.com/calendar/render?"+new URLSearchParams({action:"TEMPLATE",text:t,dates:ds(1)+"/"+ds(2),details:`来自决定「${d.title}」${b.dataset.opt?"，选了："+b.dataset.opt:""}`});
+  document.body.appendChild(a);a.click();a.remove();i.value=""});
 document.addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.isComposing&&/^nx-/.test(e.target.id||"")){e.preventDefault();e.target.closest(".nextbox").querySelector("[data-next]").click()}});
 
 /* ---------- 密语相册：封存那天的照片和心情（同一个网址，直接读它存在这台设备的 IndexedDB，只读） ---------- */
